@@ -1,0 +1,281 @@
+This is the **Final, Revised Roadmap**. I have integrated all of your friend’s technical tweaks. This is no longer just a "plan"—it is a **technical specification**. The addition of the CSS Generator class, the API Fetch middleware, and the Component Registry moves this from a hobby project to a professional architecture.
+
+---
+
+## 🏗 Phase 1: The Skeleton & Tooling (Week 1-2)
+**Goal:** Establish the build pipeline and the data contract.
+
+### Step 0.5: Install Dependencies (New)
+Before coding, install the ecosystem.
+```bash
+# Core & Build
+npm install react react-dom
+npm install -D vite @vitejs/plugin-react typescript
+
+# WordPress Integration
+npm install @wordpress/api-fetch @wordpress/components @wordpress/element
+
+# UI & State
+npm install zustand @dnd-kit/core @dnd-kit/sortable
+npm install tailwindcss postcss autoprefixer
+npm install lucide-react clsx
+
+# Utils & Undo
+npm install uuid zundo react-error-boundary
+```
+
+### Step 1.1: Define the Data Contract
+Open a text file. Define your JSON schema.
+*   **Structure:** Tree (Nested `children` arrays).
+*   **Schema Draft:**
+    ```json
+    {
+      "id": "uuid-123",
+      "type": "Section",
+      "props": { "tagName": "section", "width": "full" },
+      "styles": { "padding": { "desktop": "80px", "mobile": "20px" } },
+      "children": []
+    }
+    ```
+
+### Step 1.2: WP Plugin + React Skeleton
+1.  Create plugin folder `bridge-builder` and main PHP file.
+2.  Create WP Admin menu page.
+3.  Initialize Vite: `npm create vite@latest frontend -- --template react-ts`.
+
+### Step 1.3: Configure Vite (Tweaked)
+Prevent hashed filenames for easier PHP enqueuing.
+```javascript
+// vite.config.js
+export default {
+  build: {
+    outDir: '../dist', // Output to plugin root
+    rollupOptions: {
+      output: {
+        entryFileNames: 'builder.js',
+        chunkFileNames: 'builder.js',
+        assetFileNames: 'builder.css'
+      }
+    }
+  }
+}
+```
+4.  **Integration:** Enqueue `builder.js` and `builder.css` in WP Admin.
+5.  **Success Criteria:** See "React Loaded" alert in WP Admin.
+
+---
+
+## 🔨 Phase 2: The Core Loop (Week 3-4)
+**Goal:** Data flow: React -> API -> PHP -> Frontend.
+
+### Step 2.1: The PHP "Dummy" Renderer
+1.  Create `class Builder_Renderer`.
+2.  Hardcode JSON in `post_meta`.
+3.  Write a Shortcode `[my_builder]` that loops the JSON and echoes `<div>`.
+4.  **Success Criteria:** Frontend renders hardcoded HTML.
+
+### Step 2.2: React State & Store
+1.  Install `zustand`.
+2.  Create `useBuilderStore` with `components`, `addComponent`, `updateComponent`.
+3.  **Test:** Simple React UI adds a component to the store.
+
+### Step 2.3: Save/Load API (Critical Tweaks)
+1.  **WP Side:** Register REST route `POST /wp-json/my-builder/v1/save`.
+2.  **WP Side:** Inject data into React using `wp_localize_script`:
+    ```php
+    wp_localize_script('builder-app', 'wpBuilderData', [
+        'apiUrl' => rest_url('bridge-builder/v1/'),
+        'nonce' => wp_create_nonce('wp_rest'),
+        'postId' => get_the_ID()
+    ]);
+    ```
+3.  **React Side:** Setup API Fetch middleware:
+    ```typescript
+    import apiFetch from '@wordpress/api-fetch';
+
+    apiFetch.use(apiFetch.createNonceMiddleware(wpBuilderData.nonce));
+    apiFetch.use(apiFetch.createRootURLMiddleware(wpBuilderData.apiUrl));
+
+    export const saveBuilder = (data) => 
+      apiFetch({ path: 'save', method: 'POST', data: { json: data, postId: wpBuilderData.postId } });
+    ```
+4.  **Success Criteria:** Data persists after refresh.
+
+---
+
+## 🎨 Phase 3: The CSS Engine (Month 2)
+**Goal:** Robust, cached, responsive CSS generation.
+
+### Step 3.1: The CSS Generator Class (Expanded)
+1.  Create `class CSS_Generator` in PHP.
+2.  Implement the mapping logic:
+    ```php
+    class CSS_Generator {
+        private $css_map = [
+            'padding' => 'padding', 'margin' => 'margin',
+            'backgroundColor' => 'background-color', 'fontSize' => 'font-size'
+        ];
+        
+        private function styles_to_css($styles) {
+            $css_string = '';
+            foreach ($styles as $key => $value) {
+                $prop = $this->css_map[$key] ?? $key;
+                $css_string .= "{$prop}: {$value}; ";
+            }
+            return $css_string;
+        }
+
+        public function generate($json) {
+            $css = '';
+            foreach ($json as $component) {
+                $css .= $this->process_component($component);
+            }
+            return $css;
+        }
+
+        private function process_component($component) {
+            $id = $component['id'];
+            $styles = $component['styles'] ?? [];
+            
+            $desktop = $this->styles_to_css($styles['desktop'] ?? []);
+            $mobile = $this->styles_to_css($styles['mobile'] ?? []);
+            
+            $output = "#{$id} { {$desktop} }\n";
+            
+            if (!empty($mobile)) {
+                $output .= "@media (max-width: 768px) { #{$id} { {$mobile} } }\n";
+            }
+            
+            // Recursion for children
+            foreach ($component['children'] ?? [] as $child) {
+                $output .= $this->process_component($child);
+            }
+            return $output;
+        }
+    }
+    ```
+
+### Step 3.2: CSS Caching (Tweaked)
+Regenerate only when necessary.
+```php
+function render_builder_css() {
+    $css = get_post_meta(get_the_ID(), '_builder_css', true);
+    
+    // Cache miss
+    if (!$css) {
+        $json = get_post_meta(get_the_ID(), '_builder_json', true);
+        $generator = new CSS_Generator();
+        $css = $generator->generate($json);
+        update_post_meta(get_the_ID(), '_builder_css', $css);
+    }
+    
+    echo "<style>{$css}</style>";
+}
+add_action('wp_head', 'render_builder_css');
+```
+
+---
+
+## 🖱 Phase 4: The Editor & DnD (Month 3)
+**Goal:** Recursive drag-and-drop architecture.
+
+### Step 4.1: Drag and Drop (`dnd-kit`)
+1.  Install and setup `@dnd-kit`.
+2.  **Step 4.1.3: Recursive Wrapper (Crucial Tweak):**
+    Implement a component that handles both dragging *and* dropping.
+    ```typescript
+    function ComponentWrapper({ component }) {
+      const { setNodeRef } = useDroppable({ id: component.id });
+      const { attributes, listeners, setNodeRef: dragRef } = useDraggable({ id: component.id });
+      
+      // Combine refs
+      const setRefs = (node: any) => { setNodeRef(node); dragRef(node); };
+
+      return (
+        <div ref={setRefs} {...listeners} {...attributes}>
+           {/* Render Component UI */}
+           
+           {/* Recursion */}
+           {component.children?.map(child => (
+              <ComponentWrapper key={child.id} component={child} />
+           ))}
+        </div>
+      );
+    }
+    ```
+
+### Step 4.2: Selection & Hover
+1.  Add `selectedId` / `hoveredId` to Zustand.
+2.  Visual feedback (blue borders) in the wrapper.
+
+---
+
+## 🧩 Phase 5: Components & Media (Month 4)
+**Goal:** Building blocks.
+
+### Step 5.0: The Component Registry (New)
+Define components *before* building them to enable auto-generated sidebars later.
+```typescript
+// src/components/registry.ts
+export const componentRegistry = {
+  Text: {
+    label: 'Text Block',
+    defaultProps: { content: 'Enter text...', tag: 'p' },
+    schema: {
+      content: { type: 'richtext', label: 'Content' },
+      tag: { type: 'select', options: ['p', 'h1', 'h2'], label: 'Tag' }
+    }
+  },
+  // ... add Image, Button, etc.
+};
+```
+
+### Step 5.1: Column Strategy (Tweaked)
+*   **Strategy:** Use "Pre-made Layouts" (Option A) for MVP.
+*   Create a `TwoColumnLayout` component.
+*   It initializes with 2 children of type `Column`, each with `width: 50%`.
+*   *Note:* Avoid individual column dragging for now to reduce complexity.
+
+### Step 5.2: Image Component
+1.  Use `window.wp.media()` for selection.
+2.  Save URL/ID to props.
+3.  PHP Renderer outputs `<img>`.
+
+---
+
+## 🛡 Phase 6: Polish & Ecosystem (Month 5-6)
+**Goal:** Stability and safety.
+
+### Step 6.5: Revision System (New)
+Auto-save history.
+```php
+$revisions = get_post_meta($post_id, '_builder_revisions', true) ?: [];
+array_unshift($revisions, ['timestamp' => time(), 'json' => $json]);
+update_post_meta($post_id, '_builder_revisions', array_slice($revisions, 0, 10));
+```
+
+### Step 6.6: Error Boundaries (New)
+Prevent white screens.
+```typescript
+import { ErrorBoundary } from 'react-error-boundary';
+
+<ErrorBoundary fallback={<div>Editor Error. Refresh.</div>}>
+  <BuilderApp />
+</ErrorBoundary>
+```
+
+### Step 6.7: Security Audit
+1.  Ensure all `wp_kses_post`, `esc_url`, `esc_attr` are in place in PHP renderer.
+2.  Verify Nonces on every API request.
+
+---
+
+## 🏁 Final Check
+
+You are now ready to code. You have:
+1.  **A solid build chain** (Vite + WP).
+2.  **A secure API layer** (Nonces + api-fetch).
+3.  **A professional CSS engine** (Class-based + Cached).
+4.  **A scalable component system** (Registry).
+
+**Start with Step 0.5.** Good luck. 🚀
